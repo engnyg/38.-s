@@ -17,6 +17,16 @@ iOS 沒有公開 API 讓第三方 App 把聲音同時送到多個一般藍牙喇
 
 模擬器沒有藍牙喇叭，實際效果要用實機測。
 
+### 沒有 Mac：用 Windows 側載
+
+GitHub Actions 每次編譯都會產出未簽章的 IPA。
+
+1. 到 repo 的 Actions 頁面，打開最新一次成功的 Build，下載 `BTSync-unsigned-ipa` 並解壓縮，得到 `BTSync-unsigned.ipa`。
+2. 在 Windows 安裝 [Sideloadly](https://sideloadly.io)。它需要 Apple 官網版的 iTunes 與 iCloud，Microsoft Store 版要先移除。
+3. 用 USB 接上 iPhone 並按「信任」，把 IPA 拖進 Sideloadly，輸入 Apple ID 後開始安裝。Sideloadly 是第三方工具，擔心帳號安全可以另開一個 Apple ID。
+4. iPhone 上到「設定 → 隱私權與安全性 → 開發者模式」開啟；到「設定 → 一般 → VPN 與裝置管理」信任你的開發者憑證。
+5. 每支手機重複安裝。免費 Apple ID 簽的 App 7 天後失效，要重裝。
+
 ## 使用
 
 1. 每支 iPhone 在「設定 → 藍牙」各連一個喇叭。

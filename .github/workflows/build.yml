@@ -36,6 +36,32 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             | tee xcodebuild.log
 
+      - name: Build unsigned IPA for iPhone
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project BTSync.xcodeproj \
+            -scheme BTSync \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee -a xcodebuild.log
+          app=build/Build/Products/Release-iphoneos/BTSync.app
+          # 少了這兩個 key，手機上會搜尋不到房間
+          /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :NSBonjourServices" "$app/Info.plist"
+          mkdir Payload
+          cp -R "$app" Payload/
+          zip -qry BTSync-unsigned.ipa Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v6
+        with:
+          name: BTSync-unsigned-ipa
+          path: BTSync-unsigned.ipa
+          if-no-files-found: error
+
       - name: Summarize errors and warnings
         if: always()
         run: |
