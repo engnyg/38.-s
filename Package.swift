@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "SyncCore",
     targets: [
-        .target(name: "SyncCore", path: "BTSync/Core"),
+        .target(name: "SyncCore", path: "Shared/Core"),
         .testTarget(name: "SyncCoreTests", dependencies: ["SyncCore"]),
     ]
 )

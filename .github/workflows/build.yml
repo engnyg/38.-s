@@ -51,6 +51,9 @@ jobs:
           # 少了這兩個 key，手機上會搜尋不到房間
           /usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$app/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :NSBonjourServices" "$app/Info.plist"
+          ext="$app/PlugIns/BTSyncBroadcast.appex"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension" "$ext/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$ext/Info.plist"
           mkdir Payload
           cp -R "$app" Payload/
           zip -qry BTSync-unsigned.ipa Payload

@@ -2,14 +2,7 @@ import AVFoundation
 import Combine
 import Observation
 
-enum LocalClock {
-    /// 與 AVAudioTime 的 hostTime 同一個時基。
-    static func now() -> Double {
-        AVAudioTime.seconds(forHostTime: mach_absolute_time())
-    }
-}
-
-/// 依照主機宣告的 `PlaybackState` 在指定時間點播放。主機和成員共用。
+/// 播放房主的音檔（依 `PlaybackState`）或直播聲音（依每段的時間戳）。主機和成員共用。
 @MainActor
 @Observable
 final class SyncPlayer {
@@ -18,6 +11,8 @@ final class SyncPlayer {
     private(set) var state: PlaybackState?
     private(set) var routeName = ""
     private(set) var errorText: String?
+    private(set) var isStreaming = false
+    private(set) var isStreamSilent = false
 
     /// 目前這個喇叭的手動延遲補償（毫秒），依喇叭名稱分別記住。
     var trimMilliseconds: Double = 0 {
@@ -27,7 +22,7 @@ final class SyncPlayer {
     /// 主機時鐘減本機時鐘。成員在完成對時前是 nil。
     var clockOffset: Double? {
         didSet {
-            guard let new = clockOffset, state?.isPlaying == true else { return }
+            guard let new = clockOffset, state?.isPlaying == true || isStreaming else { return }
             // 小抖動不重排，避免聲音斷續。
             if scheduledOffset.map({ abs($0 - new) > 0.03 }) ?? true { reschedule() }
         }
@@ -37,6 +32,8 @@ final class SyncPlayer {
     @ObservationIgnored private let node = AVAudioPlayerNode()
     @ObservationIgnored private var file: AVAudioFile?
     @ObservationIgnored private var scheduledOffset: Double?
+    @ObservationIgnored private var scheduler = StreamScheduler()
+    @ObservationIgnored private var streamFormat: AVAudioFormat?
     @ObservationIgnored private var observers: Set<AnyCancellable> = []
 
     private var trimKey: String { "trim." + routeName }
@@ -82,6 +79,8 @@ final class SyncPlayer {
         engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
         self.file = file
         track = info
+        isStreaming = false
+        streamFormat = nil
         duration = Double(file.length) / file.processingFormat.sampleRate
         errorText = nil
         reschedule()
@@ -100,13 +99,18 @@ final class SyncPlayer {
         file = nil
         duration = 0
         clockOffset = nil
+        isStreaming = false
+        isStreamSilent = false
+        streamFormat = nil
+        scheduler.reset()
     }
 
     /// 停掉目前的排程，依最新的狀態、時鐘、喇叭延遲重新排。
     func reschedule() {
         node.stop()
         scheduledOffset = nil
-        guard let file, let track, let state, let clockOffset, state.trackID == track.id else { return }
+        scheduler.reset()   // 直播模式會在下一段聲音到達時重新開始
+        guard !isStreaming, let file, let track, let state, let clockOffset, state.trackID == track.id else { return }
 
         let latency = AVAudioSession.sharedInstance().outputLatency + trimMilliseconds / 1_000
         guard state.isPlaying else { return }
@@ -129,6 +133,75 @@ final class SyncPlayer {
         node.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: plan.startTime)))
         scheduledOffset = clockOffset
         errorText = nil
+    }
+
+    /// 直播模式：把收到的一段聲音排進播放器。
+    func receive(_ chunk: AudioChunk) {
+        guard let clockOffset,
+              let format = AVAudioFormat(standardFormatWithSampleRate: Double(chunk.sampleRate),
+                                         channels: AVAudioChannelCount(chunk.channels)),
+              let buffer = makeBuffer(chunk, format: format) else { return }
+
+        if streamFormat != format {
+            node.stop()
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            streamFormat = format
+            isStreaming = true
+            scheduler.reset()
+        }
+        let silent = !chunk.pcm.contains { $0 != 0 }
+        if silent != isStreamSilent { isStreamSilent = silent }
+
+        do {
+            if !engine.isRunning {
+                node.stop()
+                scheduler.reset()
+                try engine.start()
+            }
+        } catch {
+            errorText = "無法啟動音訊：\(error.localizedDescription)"
+            return
+        }
+
+        let latency = AVAudioSession.sharedInstance().outputLatency + trimMilliseconds / 1_000
+        switch scheduler.handle(playAt: chunk.playAt, frames: chunk.frameCount, sampleRate: chunk.sampleRate,
+                                clockOffset: clockOffset, outputLatency: latency, now: LocalClock.now()) {
+        case .restart(let startTime):
+            node.stop()
+            node.scheduleBuffer(buffer)
+            node.play(at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: startTime)))
+            scheduledOffset = clockOffset
+        case .append(let silenceFrames):
+            if silenceFrames > 0,
+               let gap = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(silenceFrames)),
+               let channels = gap.floatChannelData {
+                gap.frameLength = gap.frameCapacity
+                for channel in 0..<Int(format.channelCount) {
+                    channels[channel].update(repeating: 0, count: silenceFrames)
+                }
+                node.scheduleBuffer(gap)
+            }
+            node.scheduleBuffer(buffer)
+        case .drop:
+            node.stop()
+        }
+    }
+
+    private func makeBuffer(_ chunk: AudioChunk, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard chunk.frameCount > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunk.frameCount)),
+              let output = buffer.floatChannelData else { return nil }
+        buffer.frameLength = buffer.frameCapacity
+        chunk.pcm.withUnsafeBytes { raw in
+            for frame in 0..<chunk.frameCount {
+                for channel in 0..<chunk.channels {
+                    let sample = raw.loadUnaligned(fromByteOffset: (frame * chunk.channels + channel) * 2,
+                                                   as: Int16.self)
+                    output[channel][frame] = Float(Int16(littleEndian: sample)) / 32_768
+                }
+            }
+        }
+        return buffer
     }
 
     private func activateSession() {

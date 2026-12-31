@@ -24,11 +24,13 @@ final class PeerConnection {
     var onReady: (() -> Void)?
     var onMessage: ((Message) -> Void)?
     var onBlob: ((Data) -> Void)?
+    var onAudio: ((Data) -> Void)?
     var onClose: (() -> Void)?
 
     private let connection: NWConnection
     private var decoder: FrameDecoder
     private var closed = false
+    private var backlog = 0
 
     init(_ connection: NWConnection, maxPayload: Int) {
         self.connection = connection
@@ -58,9 +60,23 @@ final class PeerConnection {
     }
 
     func send(_ frame: Frame) {
-        connection.send(content: frame.encoded(), completion: .contentProcessed { [weak self] error in
-            guard error != nil else { return }
-            MainActor.assumeIsolated { self?.close() }
+        transmit(frame.encoded())
+    }
+
+    /// 即時資料用：對方收太慢時寧可丟掉，也不要一直堆在記憶體。
+    func send(_ frame: Frame, droppingIfBacklogOver limit: Int) {
+        guard backlog <= limit else { return }
+        transmit(frame.encoded())
+    }
+
+    private func transmit(_ data: Data) {
+        let size = data.count
+        backlog += size
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            MainActor.assumeIsolated {
+                self?.backlog -= size
+                if error != nil { self?.close() }
+            }
         })
     }
 
@@ -82,6 +98,8 @@ final class PeerConnection {
                             self.onMessage?(try JSONDecoder().decode(Message.self, from: json))
                         case .blob(let blob):
                             self.onBlob?(blob)
+                        case .audio(let audio):
+                            self.onAudio?(audio)
                         }
                     }
                 } catch {

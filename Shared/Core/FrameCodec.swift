@@ -4,6 +4,7 @@ import Foundation
 public enum Frame: Equatable, Sendable {
     case control(Data)
     case blob(Data)
+    case audio(Data)    // 內容是 AudioChunk
 
     public func encoded() -> Data {
         let kind: UInt8
@@ -11,6 +12,7 @@ public enum Frame: Equatable, Sendable {
         switch self {
         case .control(let data): (kind, payload) = (0, data)
         case .blob(let data): (kind, payload) = (1, data)
+        case .audio(let data): (kind, payload) = (2, data)
         }
         var length = UInt32(payload.count).bigEndian
         var result = Data(bytes: &length, count: 4)
@@ -37,10 +39,14 @@ public struct FrameDecoder {
             let start = buffer.startIndex
             let length = buffer[start..<start + 4].reduce(0) { $0 << 8 | Int($1) }
             let kind = buffer[start + 4]
-            guard length <= maxPayload, kind <= 1 else { throw InvalidFrame() }
+            guard length <= maxPayload, kind <= 2 else { throw InvalidFrame() }
             guard buffer.count >= 5 + length else { break }
             let payload = Data(buffer[start + 5..<start + 5 + length])
-            frames.append(kind == 0 ? .control(payload) : .blob(payload))
+            switch kind {
+            case 0: frames.append(.control(payload))
+            case 1: frames.append(.blob(payload))
+            default: frames.append(.audio(payload))
+            }
             buffer = Data(buffer.dropFirst(5 + length))
         }
         return frames

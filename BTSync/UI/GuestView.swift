@@ -6,18 +6,18 @@ struct GuestView: View {
     var body: some View {
         List {
             if let guest {
-                if let error = guest.errorText {
+                if let error = guest.errorText ?? guest.browser.errorText {
                     Text(error).foregroundStyle(.red)
                 }
                 if guest.phase == .browsing {
                     Section("附近的房間") {
-                        if guest.rooms.isEmpty {
+                        if guest.browser.rooms.isEmpty {
                             HStack {
                                 ProgressView()
                                 Text("搜尋中…")
                             }
                         }
-                        ForEach(guest.rooms) { room in
+                        ForEach(guest.browser.rooms) { room in
                             Button(room.name) { guest.join(room) }
                         }
                     }
@@ -31,7 +31,7 @@ struct GuestView: View {
         .onAppear {
             if guest == nil {
                 let controller = GuestController()
-                controller.startBrowsing()
+                controller.browser.start()
                 guest = controller
             }
             UIApplication.shared.isIdleTimerDisabled = true
@@ -57,6 +57,9 @@ struct GuestView: View {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                     ProgressView(value: guest.player.currentPosition, total: max(guest.player.duration, 0.1))
                 }
+            }
+            if guest.player.isStreaming {
+                Text(guest.player.isStreamSilent ? "直播中：目前收到的是靜音" : "直播中：正在播放房主 App 的聲音")
             }
             if let roundTrip = guest.roundTripMilliseconds {
                 LabeledContent("網路來回", value: "\(Int(roundTrip.rounded())) ms")

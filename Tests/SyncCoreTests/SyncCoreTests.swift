@@ -75,7 +75,7 @@ final class SyncCoreTests: XCTestCase {
     // MARK: Wire format
 
     func testFramesSurviveArbitraryChunking() throws {
-        let frames: [Frame] = [.control(Data("hello".utf8)), .blob(Data()), .blob(Data(0...255))]
+        let frames: [Frame] = [.control(Data("hello".utf8)), .blob(Data()), .blob(Data(0...255)), .audio(Data([1, 2]))]
         let stream = frames.reduce(into: Data()) { $0.append($1.encoded()) }
         for chunk in [1, 3, 7, stream.count] {
             var decoder = FrameDecoder(maxPayload: 1_000)
@@ -120,5 +120,82 @@ final class SyncCoreTests: XCTestCase {
         XCTAssertEqual(wav.count, 44 + 16_000)
         XCTAssertEqual(String(decoding: wav.prefix(4), as: UTF8.self), "RIFF")
         XCTAssertTrue(wav.dropFirst(44).contains { $0 != 0 })
+    }
+
+    // MARK: 直播
+
+    func testAudioChunkRoundTripAndValidation() {
+        let chunk = AudioChunk(playAt: 1234.5, sampleRate: 44_100, channels: 2, pcm: Data([1, 2, 3, 4]))
+        XCTAssertEqual(AudioChunk(decoding: chunk.encoded()), chunk)
+        XCTAssertEqual(chunk.frameCount, 1)
+        XCTAssertNil(AudioChunk(decoding: Data(count: 13)))
+        var odd = chunk
+        odd.pcm = Data([1, 2, 3])
+        XCTAssertNil(AudioChunk(decoding: odd.encoded()))
+        var tooManyChannels = chunk
+        tooManyChannels.channels = 3
+        XCTAssertNil(AudioChunk(decoding: tooManyChannels.encoded()))
+    }
+
+    func testConvertsBigEndianStereo() {
+        let layout = PCMLayout(channels: 2, bitsPerSample: 16, isFloat: false,
+                               isBigEndian: true, isInterleaved: true)
+        let result = layout.toInt16(Data([0x12, 0x34, 0xFF, 0xFE]))!
+        XCTAssertEqual(result.channels, 2)
+        XCTAssertEqual(result.pcm, Data([0x34, 0x12, 0xFE, 0xFF]))
+    }
+
+    func testConvertsPlanarFloatAndClamps() {
+        let layout = PCMLayout(channels: 2, bitsPerSample: 32, isFloat: true,
+                               isBigEndian: false, isInterleaved: false)
+        var input = Data()
+        for value: Float in [2, 0, -2, .nan] {   // 左聲道 2 格，接著右聲道 2 格
+            withUnsafeBytes(of: value.bitPattern.littleEndian) { input.append(contentsOf: $0) }
+        }
+        let result = layout.toInt16(input)!
+        // 交錯後：L0=max, R0=-max, L1=0, R1=0
+        XCTAssertEqual(result.pcm, Data([0xFF, 0x7F, 0x01, 0x80, 0, 0, 0, 0]))
+    }
+
+    func testRejectsUnsupportedPCM() {
+        let layout = PCMLayout(channels: 2, bitsPerSample: 24, isFloat: false,
+                               isBigEndian: false, isInterleaved: true)
+        XCTAssertNil(layout.toInt16(Data(count: 6)))
+    }
+
+    func testTimelineIsContiguousAndReanchorsAfterGap() {
+        var timeline = StreamTimeline(delay: 1)
+        XCTAssertEqual(timeline.stamp(frames: 4_410, sampleRate: 44_100, now: 10), 11, accuracy: 1e-9)
+        // 抵達時間抖動不影響時間戳
+        XCTAssertEqual(timeline.stamp(frames: 4_410, sampleRate: 44_100, now: 10.13), 11.1, accuracy: 1e-9)
+        XCTAssertEqual(timeline.stamp(frames: 4_410, sampleRate: 44_100, now: 20), 21, accuracy: 1e-9)
+    }
+
+    func testStreamSchedulerStartsAppendsAndPadsGaps() {
+        var scheduler = StreamScheduler()
+        func handle(_ playAt: Double, now: Double) -> StreamScheduler.Action {
+            scheduler.handle(playAt: playAt, frames: 100, sampleRate: 1_000,
+                             clockOffset: 5, outputLatency: 0.2, now: now)
+        }
+        guard case .restart(let start) = handle(100, now: 94) else { return XCTFail("應該啟動") }
+        XCTAssertEqual(start, 94.8, accuracy: 1e-9)
+        XCTAssertEqual(handle(100.1, now: 94.1), .append(silenceFrames: 0))
+        XCTAssertEqual(handle(100.5, now: 94.2), .append(silenceFrames: 300))
+    }
+
+    func testStreamSchedulerRestartsOrDrops() {
+        var scheduler = StreamScheduler()
+        func handle(_ playAt: Double, now: Double) -> StreamScheduler.Action {
+            scheduler.handle(playAt: playAt, frames: 100, sampleRate: 1_000,
+                             clockOffset: 0, outputLatency: 0, now: now)
+        }
+        XCTAssertEqual(handle(10, now: 9), .restart(startTime: 10))
+        // 佇列早就播完了，不能直接接在後面
+        XCTAssertEqual(handle(10.1, now: 12), .drop)
+        XCTAssertEqual(handle(13, now: 12), .restart(startTime: 13))
+        // 時間倒退
+        XCTAssertEqual(handle(12.5, now: 12.1), .restart(startTime: 12.5))
+        scheduler.reset()
+        XCTAssertEqual(handle(20, now: 19), .restart(startTime: 20))
     }
 }

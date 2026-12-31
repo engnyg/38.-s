@@ -11,6 +11,11 @@ struct ContentView: View {
                         Label("建立房間（選歌的手機）", systemImage: "music.note.house")
                     }
                     NavigationLink {
+                        BroadcastView()
+                    } label: {
+                        Label("直播其他 App 的聲音", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                    NavigationLink {
                         GuestView()
                     } label: {
                         Label("加入房間（當喇叭）", systemImage: "hifispeaker.and.homepod")
